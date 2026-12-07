@@ -33,8 +33,10 @@ function connect() {
   p.onMessage.addListener((m) => {
     if (m.type === 'welcome') { retryMs = 1000; hostConnected = true; setBadge(); return; }
     if (m.type === 'clients') {
+      const before = sessions;
       sessions = m.clients || [];
       for (const k of lastAction.keys()) if (!sessions.some((s) => s.session === k)) lastAction.delete(k);
+      for (const gone of before.filter((b) => !sessions.some((s) => s.session === b.session))) scheduleCleanup(gone);
       setBadge();
       return;
     }
@@ -316,6 +318,40 @@ async function tabInfo(tabId, loadStatus) {
 }
 
 const groupBySession = new Map();
+const AGENT_GROUP = /^(Claude|Codex|Agent) · /;
+
+// Windows holding agent tab groups (also those opened before a reload, which this worker no longer remembers).
+async function agentWindowsByGroups() {
+  const groups = await chrome.tabGroups.query({}).catch(() => []);
+  return [...new Set(groups.filter((g) => AGENT_GROUP.test(g.title || '')).map((g) => g.windowId))];
+}
+
+// When a session ends its tabs are closed after a grace period, so finished agents do not leave tabs and
+// windows behind. Skipped if the same agent process reconnected, or if the user is looking at the tab.
+async function scheduleCleanup(gone) {
+  const { closeEndedTabs = true, closeEndedDelayMs = 60000 } = await chrome.storage.local.get(['closeEndedTabs', 'closeEndedDelayMs']);
+  if (!closeEndedTabs) return;
+  const groupIds = [...groupBySession].filter(([k]) => k.startsWith(`${gone.session}:`)).map(([, g]) => g);
+  if (!groupIds.length) return;
+  setTimeout(async () => {
+    const back = sessions.find((s) => s.session === gone.session || (gone.ppid && s.ppid === gone.ppid && s.agent === gone.agent));
+    if (back) {
+      for (const [k, g] of [...groupBySession]) {
+        if (!k.startsWith(`${gone.session}:`)) continue;
+        groupBySession.delete(k);
+        groupBySession.set(`${back.session}:${k.split(':').pop()}`, g);
+      }
+      return;
+    }
+    const focused = await chrome.windows.getLastFocused().catch(() => null);
+    for (const gid of groupIds) {
+      const tabs = await chrome.tabs.query({ groupId: gid }).catch(() => []);
+      const closing = tabs.filter((t) => !(t.active && focused?.focused && t.windowId === focused.id)).map((t) => t.id);
+      if (closing.length) await chrome.tabs.remove(closing).catch(() => {});
+    }
+    for (const k of [...groupBySession.keys()]) if (k.startsWith(`${gone.session}:`)) groupBySession.delete(k);
+  }, Math.max(0, Number(closeEndedDelayMs)));
+}
 async function addToSessionGroup(tab, client) {
   const key = `${client.session}:${tab.windowId}`;
   const existing = groupBySession.get(key);
@@ -633,7 +669,8 @@ const handlers = {
         let win;
         if (!newWindow) {
           if (await usable(sessionWindow.get(client.session))) win = sessionWindow.get(client.session);
-          else for (const w of codexWindows.keys()) if (await usable(w)) { win = w; break; }
+          else for (const w of [...codexWindows.keys(), ...await agentWindowsByGroups()]) if (await usable(w)) { win = w; break; }
+          if (win !== undefined && !codexWindows.has(win)) { codexWindows.set(win, { session: client.session, label: client.label }); saveWindows(); }
         }
         if (win !== undefined) {
           sessionWindow.set(client.session, win);

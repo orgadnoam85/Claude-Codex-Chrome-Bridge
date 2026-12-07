@@ -171,9 +171,21 @@ function connectHub() {
   return h.ready;
 }
 
+// Reloading the extension restarts the hub for a second or two: wait for it instead of failing the call.
+// Only failures to connect are retried, never a request that was already sent.
 async function callChrome(method, params) {
-  const h = await connectHub();
-  return hubRequest(h, method, params, CALL_TIMEOUT_MS);
+  const deadline = Date.now() + 8000;
+  for (;;) {
+    let h;
+    try {
+      h = await connectHub();
+    } catch (e) {
+      if (Date.now() > deadline) throw e;
+      await new Promise((r) => setTimeout(r, 400));
+      continue;
+    }
+    return hubRequest(h, method, params, CALL_TIMEOUT_MS);
+  }
 }
 
 // ---------- result formatting ----------

@@ -124,6 +124,8 @@ In Codex the tools are named `chrome.*`. In Claude Code they are named `mcp__chr
 
 - A session's first tab goes into an **agent window that already exists** (opened by any agent), as a new tab group labeled with the agent and project (for example `Claude · onboarding-qa`). A new window is opened only when there is none, or when one already holds 15 tabs.
 - Actions on tabs of one window take turns, because the tab being driven is brought to the front of that window. While others wait, the pointer animation is skipped so turns stay short. When an agent must drive several tabs at the very same moment, it opens them with `newWindow: true` and they run fully in parallel.
+- When a session ends, its tabs close a minute later (switch in the popup), so finished agents do not leave tabs and windows behind. If the same agent reconnects in the meantime, it keeps them.
+- After a reload of the extension, windows that hold agent tab groups are recognised and reused.
 - Your own tabs are driven **in the background**: your view never changes, and agent windows are never focused unless asked.
 
 Measured on a real browser: Codex and Claude, two tabs each, all at once. Each finished in about 1.7 s, and so did all four together.
@@ -198,7 +200,7 @@ Installer variables: `CODEX_CHROME_APPROVAL` (see above) and `CODEX_CHROME_MCP_N
 
 ```bash
 node test/hub-test.js        # hub + MCP protocol with a fake extension (no browser needed)
-node test/e2e-chromium.js    # 31 end-to-end checks in a real Chromium on a hidden Xvfb display
+node test/e2e-chromium.js    # 33 end-to-end checks in a real Chromium on a hidden Xvfb display
 ```
 
 The end-to-end test needs `chromium` and `Xvfb`. It uses a throwaway profile and never touches your browser.

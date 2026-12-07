@@ -82,7 +82,7 @@ function mcpClient(extraEnv = { CODEX_CHROME_LABEL: 'Codex · e2e' }) {
     if (r.isError) throw new Error(`${name} failed: ${txt}`);
     return { txt, r, ms: Date.now() - t };
   };
-  return { rpc, call };
+  return { rpc, call, kill: () => p.kill() };
 }
 
 const refOf = (snapshot, re) => {
@@ -382,6 +382,30 @@ async function main() {
   r = await call('tabs_list');
   assert.doesNotMatch(r.txt, new RegExp(`tab ${t1} `));
   ok('tab_activate + tab_close');
+
+  // A finished session leaves nothing behind: its tabs close after the grace period.
+  await call('chrome_api', { path: 'storage.local.set', args: '[{"closeEndedDelayMs":1500}]' });
+  const temp = mcpClient({ CODEX_CHROME_LABEL: 'Agent · temp' });
+  await temp.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'temp-agent', version: '0' } });
+  const tempTab = tabIdOf((await temp.call('tab_create', { url: base + '?n=temp' })).txt);
+  temp.kill();
+  await new Promise((res) => setTimeout(res, 3500));
+  r = await call('tabs_list');
+  assert.doesNotMatch(r.txt, new RegExp(`tab ${tempTab} `), 'tab of the ended session is still open');
+  ok('tabs of an ended session are closed after the grace period');
+
+  // Windows the worker does not remember (opened before a reload) are recognised by their agent tab groups.
+  for (const w of JSON.parse((await call('chrome_api', { path: 'windows.getAll', args: '[]' })).txt)) {
+    if (w.id !== userWin) await call('chrome_api', { path: 'windows.remove', args: JSON.stringify([w.id]) });
+  }
+  const manual = JSON.parse((await call('chrome_api', { path: 'windows.create', args: JSON.stringify([{ url: base + '?n=manual', focused: false }]) })).txt);
+  const gid = JSON.parse((await call('chrome_api', { path: 'tabs.group', args: JSON.stringify([{ tabIds: [manual.tabs[0].id], createProperties: { windowId: manual.id } }]) })).txt);
+  await call('chrome_api', { path: 'tabGroups.update', args: JSON.stringify([gid, { title: 'Codex · opened-before-reload' }]) });
+  const fresh = mcpClient({ CODEX_CHROME_LABEL: 'Claude · after-reload' });
+  await fresh.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '0' } });
+  const after = (await fresh.call('tab_create', { url: base + '?n=after' })).txt;
+  assert.equal(winOf(after), manual.id, 'a new session should reuse the window that holds an agent tab group');
+  ok('agent windows the worker forgot (e.g. after a reload) are reused, not duplicated');
 
   console.log(`ALL PASSED (screenshot copy: ${path.join(os.tmpdir(), 'ccb-e2e-last-shot.jpg')})`);
   server.close();

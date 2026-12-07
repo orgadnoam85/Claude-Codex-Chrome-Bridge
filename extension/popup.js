@@ -15,6 +15,7 @@ const STR = {
     hintText: 'Text from the page structure; screenshots only when an agent asks for one.',
     hintImages: 'Every page read also shows the agent a screenshot, and every action saves one.',
     savedTo: 'Saved to', open: 'Open', afterReload: '(takes effect after the extension is reloaded in chrome://extensions)',
+    closeEnded: 'Close an agent\'s tabs a minute after its session ends',
     ago: (s) => (s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`),
   },
   he: {
@@ -31,6 +32,7 @@ const STR = {
     hintText: 'טקסט ממבנה הדף. צילומי מסך רק כשסוכן מבקש.',
     hintImages: 'כל קריאה של דף מראה לסוכן גם צילום מסך, וכל פעולה שומרת צילום.',
     savedTo: 'נשמרים ב', open: 'פתח', afterReload: '(ייכנס לתוקף אחרי רענון התוסף ב-chrome://extensions)',
+    closeEnded: 'לסגור את הטאבים של סוכן דקה אחרי שהסשן שלו נגמר',
     ago: (s) => (s < 60 ? `לפני ${s} שנ׳` : s < 3600 ? `לפני ${Math.round(s / 60)} דק׳` : `לפני ${Math.round(s / 3600)} שע׳`),
   },
 };
@@ -40,6 +42,7 @@ let last = null;
 const ago = (ms) => STR[lang].ago(Math.max(0, Math.round((Date.now() - ms) / 1000)));
 
 let readMode = 'text';
+let closeEnded = true;
 // One element per session, updated in place: rebuilding the list every second would swallow clicks.
 const items = new Map();
 const keyOf = (s) => (s.ppid ? `${s.agent}:${s.ppid}` : s.session);
@@ -107,6 +110,8 @@ function render(st) {
   $('dirLbl').textContent = T.savedTo;
   $('dir').textContent = st.shotsDir || '';
   $('openDir').textContent = T.open;
+  $('closeEndedLbl').textContent = T.closeEnded;
+  $('closeEnded').checked = closeEnded;
   $('dot').classList.toggle('on', !!st.connected);
   $('state').textContent = st.connected ? T.connected : T.disconnected;
   const n = st.sessions?.length || 0;
@@ -142,12 +147,14 @@ $('lang').onclick = () => {
 };
 $('release').onclick = async () => { await chrome.runtime.sendMessage({ type: 'releaseAll' }).catch(() => {}); refresh(); };
 $('modeText').onclick = () => setMode('text');
+$('closeEnded').onchange = (e) => { closeEnded = e.target.checked; chrome.storage.local.set({ closeEndedTabs: closeEnded }); };
 $('modeImages').onclick = () => setMode('images');
 $('openDir').onclick = () => last?.shotsDir && chrome.runtime.sendMessage({ type: 'openShots', dir: last.shotsDir });
 chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.readMode) { readMode = ch.readMode.newValue || 'text'; if (last) render(last); } });
-chrome.storage.local.get(['popupLang', 'readMode']).then(({ popupLang, readMode: m }) => {
+chrome.storage.local.get(['popupLang', 'readMode', 'closeEndedTabs']).then(({ popupLang, readMode: m, closeEndedTabs }) => {
   if (popupLang) lang = popupLang;
   if (m) readMode = m;
+  if (closeEndedTabs === false) closeEnded = false;
   refresh();
 });
 setInterval(refresh, 1000);
