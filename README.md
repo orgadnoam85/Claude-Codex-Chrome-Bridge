@@ -158,6 +158,12 @@ Measured on a real browser: Codex and Claude, two tabs each, all at once. Each f
 | `cdp` | Any Chrome DevTools Protocol command (for example `Page.printToPDF`) |
 | `chrome_api` | Any `chrome.*` extension API (cookies, history, bookmarks, downloads, windows…) |
 
+From a shell (for example in an agent's Bash tool) a page can be saved straight to a file, without its text passing through the agent's context:
+
+```bash
+node scripts/save-page.js --tab <tabId> [--url <url>] --out page.md [--format text]
+```
+
 ## Configuration
 
 Environment variables for the MCP server (set them in the Codex or Claude Code MCP config):
