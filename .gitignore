@@ -1,0 +1,7 @@
+# written by install.sh with this machine's absolute paths
+host/native-host.sh
+codex-chrome
+
+node_modules/
+*.log
+.DS_Store

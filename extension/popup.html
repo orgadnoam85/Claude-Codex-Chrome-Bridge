@@ -1,0 +1,40 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: light dark; --muted: #6b7280; --line: #e5e7eb; --card: #f8fafc; }
+  @media (prefers-color-scheme: dark) { :root { --muted: #9ca3af; --line: #2d333b; --card: #1c2128; } }
+  body { margin: 0; width: 340px; font: 13px/1.45 system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0; font-size: 14px; flex: 1; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #c62828; flex: none; }
+  .dot.on { background: #16a34a; box-shadow: 0 0 0 3px rgba(22,163,74,.18); }
+  .state { color: var(--muted); font-size: 12px; }
+  .count { padding: 12px 14px 4px; font-size: 22px; font-weight: 650; }
+  .count small { font-size: 13px; font-weight: 400; color: var(--muted); }
+  ul { list-style: none; margin: 0; padding: 4px 10px 10px; display: grid; gap: 8px; }
+  li { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .agent { font-size: 11px; font-weight: 650; color: #fff; padding: 2px 8px; border-radius: 9px; background: #2f6fde; }
+  .agent.Claude { background: #d97757; }
+  .agent.Codex { background: #10a37f; }
+  .name { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; text-align: start; }
+  .meta { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  button { font: inherit; font-size: 12px; border: 1px solid var(--line); background: transparent; color: inherit; border-radius: 7px; padding: 3px 9px; cursor: pointer; }
+  button:hover { border-color: #2f6fde; }
+  #lang { padding: 2px 7px; font-size: 11px; }
+  .empty { color: var(--muted); padding: 6px 14px 14px; }
+  footer { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+  footer span { flex: 1; }
+</style>
+</head>
+<body>
+  <header><div class="dot" id="dot"></div><h1>Claude &amp; Codex Chrome Bridge</h1><span class="state" id="state"></span><button id="lang"></button></header>
+  <div class="count" id="count"></div>
+  <ul id="list"></ul>
+  <div class="empty" id="empty" hidden></div>
+  <footer><span id="tabs"></span><button id="release"></button></footer>
+  <script src="popup.js"></script>
+</body>
+</html>
