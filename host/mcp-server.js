@@ -11,6 +11,10 @@ const { socketPath, lineReader } = require('./common');
 const VERSION = '1.0.0';
 const SOCK = socketPath();
 const SHOTS_DIR = path.join(path.dirname(SOCK), 'codex-chrome-shots');
+// Images mode (chosen in the extension popup) keeps every screenshot here, one folder per session.
+const KEEP_DIR = process.env.CODEX_CHROME_SHOTS_DIR
+  || (fs.existsSync(path.join(require('os').homedir(), 'Pictures')) ? path.join(require('os').homedir(), 'Pictures', 'chrome-bridge')
+    : path.join(require('os').homedir(), '.local', 'share', 'chrome-bridge', 'screenshots'));
 const SESSION = crypto.randomUUID();
 let clientName = '';
 // Which agent is driving (shown on the pointer, tab group and window): from the MCP handshake.
@@ -24,7 +28,7 @@ const ANIMATE = process.env.CODEX_CHROME_ANIMATE !== '0';
 const INSTRUCTIONS = `Controls the user's real Chrome (all windows and tabs, logged-in sessions) through the Chrome Bridge extension.
 For new work open a tab with tab_create; to find one of the user's tabs use tabs_list with query. Every page tool takes an explicit tabId, so several tabs can be driven in parallel, even in the background.
 Save tokens: read_page (refs like "e12") and get_text are cheap; act with refs in click/type/form_input. Take a screenshot only when layout or visuals matter, and use region to zoom into a part instead of re-capturing everything.
-Several agents (Claude, Codex) can work at once; each session gets its own window, so new tabs open there. The user's own tabs are real: change them only when the task calls for it (they are driven in the background).
+Several agents (Claude, Codex) can work at once: they share agent windows (one tab group per session) instead of opening window after window, so prefer tabs over windows. If the user picked Images mode in the extension, page reads come with a screenshot and every action keeps one on disk. The user's own tabs are real: change them only when the task calls for it (they are driven in the background).
 If an action reports an open alert/confirm dialog, call handle_dialog.
 evaluate runs JavaScript in the page, cdp sends raw DevTools Protocol commands, chrome_api calls any chrome.* extension API (windows, cookies, history, bookmarks, downloads...).`;
 
@@ -38,11 +42,11 @@ const TOOLS = [
   { name: 'browser_status', description: 'Check the connection to Chrome: Chrome version, window/tab counts, which tabs are under control.', inputSchema: obj({}) },
   { name: 'tabs_list', description: 'List open tabs in all Chrome windows with tab id, title, URL and flags (active, pinned, group, loading, controlled). Use query to find a tab; shows 60 by default.',
     inputSchema: obj({ windowId: { type: 'integer', description: 'Only this window' }, query: { type: 'string', description: 'Filter by text in title or URL' }, limit: { type: 'integer', description: 'Max tabs listed (default 60)' } }) },
-  { name: 'tab_create', description: 'Open a new tab in this session\'s own window (created on first use, so the user can watch and parallel sessions never collide) and wait for it to load. Returns its tabId.',
+  { name: 'tab_create', description: 'Open a new tab and wait for it to load; returns its tabId. It goes into an agent window that already exists (this session\'s, or one another agent opened, as a new tab group there), so many agents mean many tabs, not many windows. A new window is opened only when none exists.',
     inputSchema: obj({
       url: { type: 'string', description: 'URL to open (scheme optional). Default about:blank' },
       windowId: { type: 'integer', description: 'Open in this existing window instead (as a background tab)' },
-      newWindow: { type: 'boolean', description: 'Give this tab its own new window. Actions in one window take turns, so for tabs you drive at the same time open each with newWindow' },
+      newWindow: { type: 'boolean', description: 'Force a separate new window. Actions on tabs of one window take turns (the tab is brought to the front), so use this only when you must drive several tabs at the very same moment' },
       active: { type: 'boolean', description: 'Also focus the window so it comes to the front (default false)' },
       group: { type: 'boolean', description: 'Put it in this session\'s tab group (default true)' },
       waitForLoad: { type: 'boolean', description: 'Wait for load to complete (default true)' }, timeoutMs,
@@ -64,8 +68,8 @@ const TOOLS = [
       tabId, query: { type: 'string', description: 'Only elements whose role/name/value/link contains this text' },
       viewportOnly: { type: 'boolean', description: 'Only elements currently on screen' }, maxElements: { type: 'integer', description: 'Default 200' },
     }, ['tabId']) },
-  { name: 'get_text', description: 'Read the visible text of the page (or of one element), paginated.',
-    inputSchema: obj({ tabId, selector, offset: { type: 'integer' }, maxChars: { type: 'integer', description: 'Default 8000' } }, ['tabId']) },
+  { name: 'get_text', description: 'Read the visible page (or one element) as Markdown: headings, links with URLs, lists, tables, form fields. Paginated.',
+    inputSchema: obj({ tabId, selector, offset: { type: 'integer' }, maxChars: { type: 'integer', description: 'Default 8000' }, format: { type: 'string', enum: ['markdown', 'text'], description: 'markdown (default) or plain text' } }, ['tabId']) },
   { name: 'click', description: 'Click an element (by ref or selector, scrolled into view first) or a viewport point (x, y in CSS pixels) with real mouse events. Also double-click, right-click, hover, modifier-click.',
     inputSchema: obj({
       tabId, ref, selector, x: { type: 'number' }, y: { type: 'number' },
@@ -145,7 +149,7 @@ function connectHub() {
     sock.setEncoding('utf8');
     sock.on('connect', () => {
       clearTimeout(t);
-      hubRequest(h, 'hub.hello', { label: sessionLabel(), session: SESSION, agent: agentName() }, 5000).then(() => resolve(h), reject);
+      hubRequest(h, 'hub.hello', { label: sessionLabel(), session: SESSION, agent: agentName(), caps: ['autoShot'], shotsDir: KEEP_DIR, pid: process.pid, ppid: process.ppid }, 5000).then(() => resolve(h), reject);
     });
     sock.on('data', lineReader((line) => {
       let m;
@@ -196,6 +200,19 @@ function saveShot(buf, ext) {
   return file;
 }
 
+let keptCount = 0;
+let sessionDir = null;
+function keepShot(buf, tool) {
+  if (!sessionDir) {
+    const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+    sessionDir = path.join(KEEP_DIR, `${stamp}_${sessionLabel().replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '')}`);
+  }
+  fs.mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
+  const file = path.join(sessionDir, `${String(++keptCount).padStart(4, '0')}-${tool}.jpg`);
+  fs.writeFileSync(file, buf, { mode: 0o600 });
+  return file;
+}
+
 function text(t, isError = false) {
   let s = String(t);
   if (s.length > MAX_TEXT) s = s.slice(0, MAX_TEXT) + `\n…[truncated ${s.length - MAX_TEXT} chars]`;
@@ -206,7 +223,7 @@ function formatResult(name, r) {
   if (name === 'screenshot' && r && r.image) {
     const buf = Buffer.from(r.image, 'base64');
     const { width, height } = imageSize(buf, r.mimeType);
-    const file = saveShot(buf, r.mimeType === 'image/png' ? 'png' : 'jpg');
+    const file = r.persist ? keepShot(buf, 'screenshot') : saveShot(buf, r.mimeType === 'image/png' ? 'png' : 'jpg');
     const k = +(width ? r.cssWidth / width : 1).toFixed(4);
     let how;
     if (r.fullPage) how = 'Full-page image (page coordinates, not for clicking).';
@@ -218,6 +235,14 @@ function formatResult(name, r) {
         { type: 'text', text: `${r.title} — ${r.url}\nImage ${width}x${height}, ${r.region ? 'region' : r.fullPage ? 'page' : 'viewport'} ${Math.round(r.cssWidth)}x${Math.round(r.cssHeight)} CSS px, scroll (${Math.round(r.scrollX)}, ${Math.round(r.scrollY)}). ${how}\nSaved: ${file}${process.env.CODEX_CHROME_DEBUG ? `\n[frame after ${r.nudges}]` : ''}` },
       ],
     };
+  }
+  if (r && r.autoShot) {
+    // Images mode: the user wants screenshots; reads show one to the agent, actions just keep one on disk.
+    const { image, mimeType, inline, tool } = r.autoShot;
+    const file = keepShot(Buffer.from(image, 'base64'), tool || name);
+    const out = text(`${r.text}\n[screenshot saved: ${file}]`);
+    if (inline) out.content.unshift({ type: 'image', data: image, mimeType });
+    return out;
   }
   if (r && typeof r.text === 'string' && Object.keys(r).length === 1) return text(r.text);
   return text(JSON.stringify(r));

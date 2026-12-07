@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Claude & Codex Chrome Bridge",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Lets local Claude Code and Codex sessions control this Chrome: all tabs and windows, several agents in parallel.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoYYNnpvfhCpCUt0erGAOZhBb/HCfp72Zhb2UUR0EoqsSImm3KehTppx2HRXqQgto1J8c954ckuej25tnz5SCcTg3IDf3O0Ksurzn1lDuMV0yjIayZPbb0q2aem5dtGTvbhspItIzTBrcExk3XkXQGXf7IOPoykY+aK81EXv7POH3AlDc6zCh/EsOg6ZSOTXDW0AjT3ycLYUwF1ycx3ycQAV5gYHKiYDRipUiGh2o7F0nnr9L8ceO3iqdKiRLKR7L8bYEFkIAJ896e41jHsKcdvwt0jK3q6eBS3O0brgJwBg3FFgd4QKPE3988gsbm0k7Xz28C7LU1hXDEDA3Cz9uIwIDAQAB",
   "minimum_chrome_version": "116",

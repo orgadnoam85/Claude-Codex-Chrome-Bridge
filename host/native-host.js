@@ -69,7 +69,7 @@ process.stdout.on('error', () => shutdown('stdout closed'));
 // The extension shows the open sessions in its popup and badge.
 function announceClients() {
   const list = [...clients.values()].filter((c) => c.hello)
-    .map((c) => ({ id: c.id, label: c.label, agent: c.agent, session: c.session, connectedAt: c.connectedAt }));
+    .map((c) => ({ id: c.id, label: c.label, agent: c.agent, session: c.session, connectedAt: c.connectedAt, shotsDir: c.shotsDir, ppid: c.ppid }));
   try { toExtension({ type: 'clients', clients: list }); } catch {}
 }
 
@@ -78,6 +78,9 @@ function onClientRequest(client, req) {
     client.label = String(req.params?.label || client.label);
     client.session = String(req.params?.session || client.session);
     client.agent = String(req.params?.agent || client.agent);
+    client.caps = Array.isArray(req.params?.caps) ? req.params.caps.map(String) : [];
+    client.shotsDir = req.params?.shotsDir ? String(req.params.shotsDir) : null;
+    client.ppid = Number(req.params?.ppid) || null;
     client.hello = true;
     sendClient(client, { id: req.id, result: { clientId: client.id, extension: extInfo, clients: clients.size } });
     announceClients();
@@ -86,7 +89,7 @@ function onClientRequest(client, req) {
   const gid = nextGid++;
   pending.set(gid, { cid: client.id, id: req.id });
   try {
-    toExtension({ id: gid, method: req.method, params: req.params || {}, client: { id: client.id, label: client.label, session: client.session, agent: client.agent } });
+    toExtension({ id: gid, method: req.method, params: req.params || {}, client: { id: client.id, label: client.label, session: client.session, agent: client.agent, caps: client.caps } });
   } catch (e) {
     pending.delete(gid);
     sendClient(client, { id: req.id, error: { message: e.message } });

@@ -61,27 +61,54 @@ function post(msg) {
   try { port?.postMessage(msg); } catch (e) { console.warn('[codex-bridge] post failed', e); }
 }
 
-// Tools that need the tab drawn. In a Codex window the tab is brought to the front of that window first
+// Tools that need the tab drawn. In an agent window the tab is brought to the front of that window first
 // (the user's own windows are never touched), and calls on one window run one at a time.
 const NEEDS_SHOWN = new Set(['click', 'type', 'press_key', 'scroll', 'drag', 'screenshot']);
+
+// Reading mode chosen in the popup: 'text' (DOM → Markdown) or 'images'. In images mode every page read
+// also shows the agent a screenshot, and every action saves one (MCP servers that say they can store them).
+const SHOT_INLINE = new Set(['read_page', 'get_text']);
+const SHOT_AFTER = new Set(['click', 'type', 'press_key', 'scroll', 'drag', 'form_input', 'navigate', 'tab_create', 'file_upload', 'handle_dialog']);
+let readMode = 'text';
+chrome.storage.local.get('readMode').then(({ readMode: m }) => { if (m) readMode = m; });
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.readMode) readMode = ch.readMode.newValue || 'text'; });
 
 async function onHostMessage({ id, method, params, client }) {
   if (id === undefined) return;
   try {
     const fn = handlers[method];
     if (!fn) throw new Error(`unknown method ${method}`);
-    if (client?.session) lastAction.set(client.session, { method, tabId: params?.tabId, at: Date.now() });
-    const run = () => fn(params || {}, client || {});
-    const tabId = Number(params?.tabId);
-    const tab = NEEDS_SHOWN.has(method) && Number.isInteger(tabId) ? await chrome.tabs.get(tabId).catch(() => null) : null;
-    const result = tab && codexWindows.has(tab.windowId)
-      ? await withLock(`win:${tab.windowId}`, async () => {
+    params = params || {};
+    client = client || {};
+    if (client.session) lastAction.set(client.session, { method, tabId: params.tabId, at: Date.now() });
+    const images = readMode === 'images' && (client.caps || []).includes('autoShot') && (SHOT_INLINE.has(method) || SHOT_AFTER.has(method));
+    const tabId = Number(params.tabId);
+    const tab = (NEEDS_SHOWN.has(method) || images) && Number.isInteger(tabId) ? await chrome.tabs.get(tabId).catch(() => null) : null;
+    const work = async () => {
+      const result = await fn(params, client);
+      if (images && result && typeof result.text === 'string') {
+        const shotTab = Number.isInteger(tabId) ? tabId : Number(result.text.match(/tabId=(\d+)/)?.[1]);
+        if (Number.isInteger(shotTab)) {
+          const shot = await captureViewport(shotTab, { maxWidth: 1280, quality: 60 }).catch(() => null);
+          if (shot) result.autoShot = { image: shot.data, mimeType: 'image/jpeg', inline: SHOT_INLINE.has(method), tool: method };
+        }
+      }
+      return result;
+    };
+    let result;
+    if (tab && codexWindows.has(tab.windowId)) {
+      const key = `win:${tab.windowId}`;
+      result = await withLock(key, async () => {
+        // Others are queued on this window: skip the pointer glide so everyone gets their turn fast.
+        if ((lockWaiters.get(key) || 0) > 0) params.animate = false;
         const t = await chrome.tabs.get(tabId);
         if (!t.active) { await chrome.tabs.update(tabId, { active: true }); await sleep(80); }
-        return run();
-      })
-      : await run();
-    const dlg = tabState.get(Number(params?.tabId))?.dialog;
+        return work();
+      });
+    } else {
+      result = await work();
+    }
+    const dlg = tabState.get(tabId)?.dialog;
     if (dlg && result && typeof result.text === 'string') result.text += `\n[${dialogMsg(dlg)}]`;
     post({ id, result });
   } catch (e) {
@@ -443,16 +470,36 @@ async function transcode(b64, crop, outWidth, format, quality) {
   return btoa(s);
 }
 
+// Plain viewport JPEG (no clip, see screenshot), with the agent pointer hidden.
+async function captureViewport(tabId, { maxWidth = 1280, quality = 60 } = {}) {
+  const s = await attach(tabId);
+  const [dpr, iw] = (await cdp(tabId, 'Runtime.evaluate', { expression: '[devicePixelRatio, innerWidth]', returnByValue: true })).result?.value || [1, maxWidth];
+  if (s.overlay) await page(tabId, 'overlay', { hidden: true }).catch(() => {});
+  try {
+    const outWidth = Math.min(maxWidth, iw);
+    const exact = Math.round(iw * dpr) === Math.round(outWidth);
+    const shot = await captureFrame(tabId, { format: 'jpeg', quality: exact ? quality : 92, fromSurface: true });
+    return { data: exact ? shot.data : await transcode(shot.data, null, outWidth, 'jpeg', quality) };
+  } finally {
+    if (s.overlay) page(tabId, 'overlay', { hidden: false }).catch(() => {});
+  }
+}
+
 const locks = new Map();
+const lockWaiters = new Map();
 function withLock(key, fn) {
-  const run = (locks.get(key) || Promise.resolve()).then(fn, fn);
+  lockWaiters.set(key, (lockWaiters.get(key) || 0) + 1);
+  const start = () => { lockWaiters.set(key, lockWaiters.get(key) - 1); return fn(); };
+  const run = (locks.get(key) || Promise.resolve()).then(start, start);
   const tail = run.catch(() => {});
   locks.set(key, tail);
   tail.then(() => { if (locks.get(key) === tail) locks.delete(key); });
   return run;
 }
 
-// Windows opened for Codex sessions: windowId -> { session, label }. Kept in session storage so a worker restart keeps them.
+// Agent windows: windowId -> { session, label } of the session that opened it. Sessions share them
+// (one tab group each), so many agents mean many tabs, not many windows. Kept in session storage.
+const MAX_TABS_PER_AGENT_WINDOW = 15;
 const codexWindows = new Map();
 const sessionWindow = new Map();
 const saveWindows = () => chrome.storage.session.set({ codexWindows: [...codexWindows] }).catch(() => {});
@@ -555,8 +602,7 @@ const handlers = {
     let hidden = 0;
     for (const w of wins) {
       if (windowId !== undefined && w.id !== Number(windowId)) continue;
-      const cw = codexWindows.get(w.id);
-      lines.push(`Window ${w.id}${cw ? ` (agent window "${cw.label}")` : ''}${w.focused ? ' (focused)' : ''}${w.incognito ? ' (incognito)' : ''} ${w.type}/${w.state}`);
+      lines.push(`Window ${w.id}${codexWindows.has(w.id) ? ' (agent window)' : ''}${w.focused ? ' (focused)' : ''}${w.incognito ? ' (incognito)' : ''} ${w.type}/${w.state}`);
       for (const t of w.tabs) {
         if (q && !`${t.title} ${t.url}`.toLowerCase().includes(q)) continue;
         if (++n > max) { hidden++; continue; }
@@ -577,11 +623,22 @@ const handlers = {
     if (windowId !== undefined) {
       tab = await chrome.tabs.create({ url: target, windowId: Number(windowId), active: !!active });
     } else {
-      // Each session works in its own window: its tabs can be shown and drawn without touching the user's windows.
-      tab = await withLock(`session:${client.session}`, async () => {
-        let win = newWindow ? undefined : sessionWindow.get(client.session);
-        if (win !== undefined && !(await chrome.windows.get(win).catch(() => null))) win = undefined;
-        if (win !== undefined) return chrome.tabs.create({ url: target, windowId: win, active: true });
+      // Agents work in agent windows (never the user's): this session's window, else a window another agent
+      // already opened (a new tab group there), and only then a new window. newWindow forces a fresh one.
+      tab = await withLock('agent-windows', async () => {
+        const usable = async (w) => {
+          const win = w !== undefined && await chrome.windows.get(w, { populate: true }).catch(() => null);
+          return win && win.state !== 'minimized' && win.tabs.length < MAX_TABS_PER_AGENT_WINDOW;
+        };
+        let win;
+        if (!newWindow) {
+          if (await usable(sessionWindow.get(client.session))) win = sessionWindow.get(client.session);
+          else for (const w of codexWindows.keys()) if (await usable(w)) { win = w; break; }
+        }
+        if (win !== undefined) {
+          sessionWindow.set(client.session, win);
+          return chrome.tabs.create({ url: target, windowId: win, active: true });
+        }
         const w = await chrome.windows.create({ url: target, focused: !!active, state: 'normal' });
         codexWindows.set(w.id, { session: client.session, label: client.label });
         sessionWindow.set(client.session, w.id);
@@ -663,7 +720,7 @@ const handlers = {
     return {
       image: data, mimeType: `image/${format}`, url: t.url, title: t.title, fullPage: !!fullPage,
       region: region ? { x: Number(region.x || 0), y: Number(region.y || 0) } : null, nudges,
-      cssWidth, cssHeight, scrollX: vv.pageX, scrollY: vv.pageY,
+      cssWidth, cssHeight, scrollX: vv.pageX, scrollY: vv.pageY, persist: readMode === 'images',
     };
   },
 
@@ -679,7 +736,9 @@ const handlers = {
 
   async get_text(params) {
     const tabId = needTab(params);
-    const r = await page(tabId, 'text', { selector: params.selector, offset: Number(params.offset || 0), maxChars: Number(params.maxChars || 8000) });
+    const r = await page(tabId, 'text', {
+      selector: params.selector, offset: Number(params.offset || 0), maxChars: Number(params.maxChars || 8000), markdown: params.format !== 'text',
+    });
     const end = r.offset + r.text.length;
     const tail = end < r.total ? `\n\n[showing ${r.offset}-${end} of ${r.total} chars; call again with offset=${end} for more]` : '';
     return { text: `Title: ${r.title}\nURL: ${r.url}\n\n${r.text}${tail}` };
@@ -962,13 +1021,30 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   (async () => {
     if (msg.type === 'status') {
       if (!port) { retryMs = 1000; connect(); }
-      const list = await Promise.all(sessions.map(async (s) => {
+      const each = await Promise.all(sessions.map(async (s) => {
         const windowId = sessionWindow.get(s.session);
         const win = windowId !== undefined ? await chrome.windows.get(windowId, { populate: true }).catch(() => null) : null;
-        return { ...s, windowId: win ? windowId : null, tabs: win ? win.tabs.length : 0, last: lastAction.get(s.session) || null };
+        const groupId = groupBySession.get(`${s.session}:${windowId}`);
+        const tabs = win ? win.tabs.filter((t) => groupId === undefined || t.groupId === groupId).length : 0;
+        return { ...s, windowId: win ? windowId : null, tabs, last: lastAction.get(s.session) || null };
       }));
-      return { connected: hostConnected, sessions: list, controlledTabs: tabState.size, version: VERSION };
+      // An agent can start more than one bridge server for the same session; show it once.
+      const byAgent = new Map();
+      for (const s of each) {
+        const key = s.ppid ? `${s.agent}:${s.ppid}` : s.session;
+        const m = byAgent.get(key);
+        if (!m) { byAgent.set(key, s); continue; }
+        m.connectedAt = Math.min(m.connectedAt, s.connectedAt);
+        m.windowId = m.windowId || s.windowId;
+        m.tabs += s.tabs;
+        if (s.last && (!m.last || s.last.at > m.last.at)) m.last = s.last;
+      }
+      const list = [...byAgent.values()];
+      const shotsDir = sessions.find((s) => s.shotsDir)?.shotsDir || null;
+      return { connected: hostConnected, sessions: list, controlledTabs: tabState.size, version: VERSION, readMode, shotsDir };
     }
+    if (msg.type === 'setReadMode') { await chrome.storage.local.set({ readMode: msg.mode === 'images' ? 'images' : 'text' }); return { ok: true }; }
+    if (msg.type === 'openShots' && msg.dir) { await chrome.tabs.create({ url: `file://${encodeURI(msg.dir)}` }); return { ok: true }; }
     if (msg.type === 'showWindow') { await chrome.windows.update(Number(msg.windowId), { focused: true, state: 'normal' }); return { ok: true }; }
     if (msg.type === 'releaseAll') {
       for (const tabId of [...tabState.keys()]) { tabState.delete(tabId); await chrome.debugger.detach({ tabId }).catch(() => {}); }

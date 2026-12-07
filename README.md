@@ -10,9 +10,10 @@ Let **Claude Code** and **OpenAI Codex** drive your real Chrome: every tab and e
 
 - **Full browser control.** Agents can open, read, click, type, scroll, drag, upload files, fill forms, answer `alert`/`confirm` dialogs, run JavaScript, read console and network logs, send raw DevTools commands, and call any `chrome.*` extension API (cookies, history, bookmarks, downloads, windows…).
 - **All your tabs.** Agents can list every tab in every window and work inside your existing tabs, in the background, without switching your view.
-- **Many agents in parallel.** Each Claude or Codex session gets its own browser window, so sessions never fight over tabs. Two agents driving two tabs each finish in the time of one.
+- **Many agents, few windows.** Agents share agent windows, each session in its own colored, labeled tab group, so many agents mean many tabs, not a pile of windows. A session opens a separate window only when it must drive several tabs at the very same moment.
 - **Visible and smooth.** In the window you are looking at, a labeled pointer (orange for Claude, green for Codex) glides to each target, with a click ripple and a glowing frame around the page.
-- **Session list.** The toolbar icon shows how many agent sessions are connected; click it to see each one, what it did last, and jump to its window.
+- **Session list.** The toolbar icon shows how many agent sessions are connected. Click it to see each one (working now, idle, or not using the browser), what it did last, and jump to its window.
+- **Text or images, your choice.** In the popup, pick how agents read pages: **DOM → Markdown** (default, cheapest) or **Images**. In Images mode every page read also shows the agent a screenshot, and every action saves one to `~/Pictures/chrome-bridge/<session>/`. Agents can always use either tool when they need it.
 - **Light on tokens.** Text tools (`read_page`, `get_text`) come first, results are compact, and screenshots can zoom into a region. Codex loads the tools on demand (measured: +29 input tokens per session).
 
 | Two agents, two windows | The toolbar popup | The pointer |
@@ -121,9 +122,9 @@ In Codex the tools are named `chrome.*`. In Claude Code they are named `mcp__chr
 
 ### Several agents at once
 
-- Each session opens its tabs in **its own window**, labeled with the agent and project (for example `Claude · onboarding-qa`) and grouped in a colored tab group.
-- Actions inside one window take turns, because the tab being driven is brought to the front of that window. Different windows run fully in parallel. One agent that wants several tabs driven at the same moment opens each with `newWindow: true`.
-- Your own tabs are driven **in the background**: your view never changes, and the agent window is never focused unless asked.
+- A session's first tab goes into an **agent window that already exists** (opened by any agent), as a new tab group labeled with the agent and project (for example `Claude · onboarding-qa`). A new window is opened only when there is none, or when one already holds 15 tabs.
+- Actions on tabs of one window take turns, because the tab being driven is brought to the front of that window. While others wait, the pointer animation is skipped so turns stay short. When an agent must drive several tabs at the very same moment, it opens them with `newWindow: true` and they run fully in parallel.
+- Your own tabs are driven **in the background**: your view never changes, and agent windows are never focused unless asked.
 
 Measured on a real browser: Codex and Claude, two tabs each, all at once. Each finished in about 1.7 s, and so did all four together.
 
@@ -133,12 +134,12 @@ Measured on a real browser: Codex and Claude, two tabs each, all at once. Each f
 |---|---|
 | `browser_status` | Connection check: browser version, window and tab counts, connected sessions |
 | `tabs_list` | Every tab in every window (id, title, URL, flags), with optional `query` filter |
-| `tab_create` | Open a tab in the session's window (or a given window), wait for load |
+| `tab_create` | Open a tab in a shared agent window (own tab group), a given window, or a new window; wait for load |
 | `tab_activate` | Bring a tab and its window to the front |
 | `tab_close` | Close tabs |
 | `navigate` | Go to a URL, back, forward, or reload, and wait for load |
 | `read_page` | Visible interactive elements with refs (`[e12] button "Sign in"`), on-screen ones first |
-| `get_text` | Visible page text, paginated |
+| `get_text` | Visible page as Markdown (headings, links with URLs, lists, tables, form fields), or plain text; paginated |
 | `screenshot` | Viewport, full page, or a zoomed `region`; works on background tabs |
 | `click` | Real mouse click by ref, selector or coordinates (double, right, hover, modifiers); reports navigations and new tabs |
 | `type` | Type into an element or the focused field (`clear`, `submit`, per-key mode for picky inputs) |
@@ -165,6 +166,7 @@ Environment variables for the MCP server (set them in the Codex or Claude Code M
 | `CODEX_CHROME_LABEL` | Name shown on the window, tab group and popup (default: `<Agent> · <project folder>`) |
 | `CODEX_CHROME_AGENT` | Force the agent name (`Claude`, `Codex`, …) instead of detecting it |
 | `CODEX_CHROME_SOCKET` | Use another socket path (must match the browser's environment) |
+| `CODEX_CHROME_SHOTS_DIR` | Where Images mode keeps screenshots (default `~/Pictures/chrome-bridge`) |
 | `CODEX_CHROME_DEBUG=1` | Extra details in screenshot results |
 
 Installer variables: `CODEX_CHROME_APPROVAL` (see above) and `CODEX_CHROME_MCP_NAME` (Codex server name, default `chrome`).
@@ -196,7 +198,7 @@ Installer variables: `CODEX_CHROME_APPROVAL` (see above) and `CODEX_CHROME_MCP_N
 
 ```bash
 node test/hub-test.js        # hub + MCP protocol with a fake extension (no browser needed)
-node test/e2e-chromium.js    # 29 end-to-end checks in a real Chromium on a hidden Xvfb display
+node test/e2e-chromium.js    # 31 end-to-end checks in a real Chromium on a hidden Xvfb display
 ```
 
 The end-to-end test needs `chromium` and `Xvfb`. It uses a throwaway profile and never touches your browser.

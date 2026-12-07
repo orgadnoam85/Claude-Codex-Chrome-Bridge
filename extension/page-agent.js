@@ -152,6 +152,94 @@ export function pageAgent(op, a) {
     return { from: { x: fx, y: fy }, duration: d };
   };
 
+  // Visible DOM → Markdown: headings, paragraphs, links with absolute URLs, lists, tables, code, form fields.
+  const toMarkdown = (root) => {
+    let budget = 60000;
+    const DROP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'svg', 'IFRAME', 'CANVAS', 'HEAD', 'META', 'LINK']);
+    const BLOCK = new Set(['P', 'DIV', 'SECTION', 'ARTICLE', 'MAIN', 'HEADER', 'FOOTER', 'NAV', 'ASIDE', 'FORM', 'FIELDSET', 'FIGURE',
+      'FIGCAPTION', 'DL', 'DT', 'DD', 'ADDRESS', 'DETAILS', 'SUMMARY', 'LABEL', 'BODY', 'UL', 'OL', 'TABLE']);
+    const inl = (s) => s.replace(/\s+/g, ' ');
+    const kids = (el) => {
+      if (el.shadowRoot) return [...el.shadowRoot.childNodes];
+      if (el.tagName === 'SLOT') return el.assignedNodes({ flatten: true });
+      return [...el.childNodes];
+    };
+    const walkKids = (el, ctx) => kids(el).map((n) => md(n, ctx)).join('');
+    const url = (u) => { try { return new URL(u, location.href).href; } catch { return u; } };
+    const md = (node, ctx = {}) => {
+      if (--budget < 0) return '';
+      if (node.nodeType === 3) return ctx.pre ? node.textContent : inl(node.textContent);
+      if (node.nodeType !== 1) return '';
+      const el = node;
+      const tag = el.tagName;
+      if (DROP.has(tag) || el.hasAttribute('data-codex-overlay') || el.id === '__codex_px') return '';
+      if (el.getAttribute('aria-hidden') === 'true' || (el.checkVisibility && !el.checkVisibility({ visibilityProperty: true }))) return '';
+      if (/^H[1-6]$/.test(tag)) return `\n\n${'#'.repeat(Number(tag[1]))} ${walkKids(el, ctx).trim()}\n\n`;
+      switch (tag) {
+        case 'BR': return '\n';
+        case 'HR': return '\n\n---\n\n';
+        case 'A': {
+          const t = walkKids(el, ctx).trim() || el.getAttribute('aria-label') || el.querySelector('img[alt]')?.alt || '';
+          const href = el.getAttribute('href');
+          if (!href || /^(javascript:|#$)/i.test(href) || !t) return t;
+          return `[${t}](${url(href)})`;
+        }
+        case 'IMG': {
+          const alt = clean(el.alt || el.getAttribute('aria-label') || '', 120);
+          const src = el.currentSrc || el.src || '';
+          return alt ? `![${alt}](${src.startsWith('data:') ? '' : src})` : '';
+        }
+        case 'STRONG': case 'B': { const t = walkKids(el, ctx).trim(); return t ? `**${t}** ` : ''; }
+        case 'EM': case 'I': { const t = walkKids(el, ctx).trim(); return t ? `_${t}_ ` : ''; }
+        case 'CODE': return ctx.pre ? el.textContent : `\`${el.textContent}\``;
+        case 'PRE': return `\n\n\`\`\`\n${el.textContent.replace(/\n$/, '')}\n\`\`\`\n\n`;
+        case 'BLOCKQUOTE': return `\n\n${walkKids(el, ctx).trim().split('\n').map((l) => `> ${l}`).join('\n')}\n\n`;
+        case 'INPUT': {
+          const ty = (el.type || 'text').toLowerCase();
+          if (ty === 'hidden') return '';
+          if (ty === 'checkbox' || ty === 'radio') return `[${el.checked ? 'x' : ' '}] `;
+          if (['submit', 'button', 'reset'].includes(ty)) return ` [button: ${el.value}] `;
+          return ` [${ty} "${nameOf(el)}"${el.value && ty !== 'password' ? ` = "${clean(el.value, 80)}"` : ''}] `;
+        }
+        case 'TEXTAREA': return ` [textarea "${nameOf(el)}"${el.value ? ` = "${clean(el.value, 120)}"` : ''}] `;
+        case 'SELECT': return ` [select "${nameOf(el)}" = "${clean(el.selectedOptions[0]?.text || '', 60)}"] `;
+        case 'BUTTON': { const t = walkKids(el, ctx).trim() || el.getAttribute('aria-label') || ''; return t ? ` [button: ${t}] ` : ''; }
+        case 'LI': {
+          const depth = ctx.depth || 0;
+          const mark = ctx.ordered ? `${ctx.index}.` : '-';
+          return `\n${'  '.repeat(Math.max(0, depth - 1))}${mark} ${walkKids(el, ctx).trim()}`;
+        }
+        case 'UL': case 'OL': {
+          let i = 0;
+          const items = kids(el).map((n) => {
+            if (n.nodeType === 1 && n.tagName === 'LI') i++;
+            return md(n, { ...ctx, depth: (ctx.depth || 0) + 1, ordered: tag === 'OL', index: i });
+          }).join('');
+          return `\n${items}\n\n`;
+        }
+        case 'TABLE': {
+          const rows = [...el.rows].filter((r) => !r.checkVisibility || r.checkVisibility()).slice(0, 200)
+            .map((r) => [...r.cells].map((c) => walkKids(c, ctx).trim().replace(/\|/g, '\\|').replace(/\n+/g, ' ')));
+          if (!rows.length) return '';
+          const width = Math.max(...rows.map((r) => r.length));
+          const line = (r) => `| ${Array.from({ length: width }, (_, k) => r[k] || '').join(' | ')} |`;
+          return `\n\n${line(rows[0])}\n| ${Array(width).fill('---').join(' | ')} |\n${rows.slice(1).map(line).join('\n')}\n\n`;
+        }
+        default: {
+          const inner = walkKids(el, ctx);
+          if (BLOCK.has(tag)) return `\n\n${inner.trim()}\n\n`;
+          const disp = getComputedStyle(el).display;
+          return disp === 'block' || disp === 'flex' || disp === 'grid' || disp === 'list-item' || disp === 'table' ? `\n${inner.trim()}\n` : inner;
+        }
+      }
+    };
+    return md(root).split('\n').map((l) => {
+      const indent = l.match(/^( *)(- |\d+\. )/);
+      const body = l.replace(/[ \t]+/g, ' ').trim();
+      return indent ? indent[1] + body : body;
+    }).join('\n');
+  };
+
   try {
     switch (op) {
       case 'snapshot': {
@@ -317,7 +405,8 @@ export function pageAgent(op, a) {
       case 'text': {
         const root = a.selector ? deepQuery(a.selector) : document.body;
         if (!root) throw new Error(`no element matches selector ${a.selector}`);
-        const t = (root.innerText || '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+        const raw = a.markdown ? toMarkdown(root) : (root.innerText || '');
+        const t = raw.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
         const offset = a.offset || 0;
         const maxChars = a.maxChars || 20000;
         return { url: location.href, title: document.title, total: t.length, offset, text: t.slice(offset, offset + maxChars) };

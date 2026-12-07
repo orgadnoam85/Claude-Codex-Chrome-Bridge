@@ -20,17 +20,35 @@
   .agent.Claude { background: #d97757; }
   .agent.Codex { background: #10a37f; }
   .name { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; text-align: start; }
-  .meta { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  .meta { color: var(--muted); font-size: 12px; margin-top: 3px; display: flex; gap: 8px; align-items: flex-end; }
+  .meta span { flex: 1; }
+  .meta button { flex: none; }
+  .st { font-size: 11px; padding: 1px 7px; border-radius: 9px; white-space: nowrap; color: var(--muted); border: 1px solid var(--line); }
+  .st.working { color: #16a34a; border-color: #16a34a; }
   button { font: inherit; font-size: 12px; border: 1px solid var(--line); background: transparent; color: inherit; border-radius: 7px; padding: 3px 9px; cursor: pointer; }
   button:hover { border-color: #2f6fde; }
   #lang { padding: 2px 7px; font-size: 11px; }
   .empty { color: var(--muted); padding: 6px 14px 14px; }
+  .mode { padding: 8px 14px 10px; border-bottom: 1px solid var(--line); }
+  .mode .lbl { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { flex: 1; border: 0; border-radius: 0; padding: 6px 8px; }
+  .seg button.on { background: #2f6fde; color: #fff; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .dir { display: flex; gap: 6px; align-items: center; margin-top: 4px; font-size: 12px; }
+  .dir[hidden] { display: none; }
+  .dir code { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: ltr; unicode-bidi: plaintext; }
   footer { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
   footer span { flex: 1; }
 </style>
 </head>
 <body>
   <header><div class="dot" id="dot"></div><h1>Claude &amp; Codex Chrome Bridge</h1><span class="state" id="state"></span><button id="lang"></button></header>
+  <div class="mode"><div class="lbl" id="modeLbl"></div>
+    <div class="seg"><button id="modeText">DOM → Markdown</button><button id="modeImages"></button></div>
+    <div class="hint" id="modeHint"></div>
+    <div class="dir" id="dirRow" hidden><span id="dirLbl"></span><code id="dir"></code><button id="openDir"></button></div>
+  </div>
   <div class="count" id="count"></div>
   <ul id="list"></ul>
   <div class="empty" id="empty" hidden></div>

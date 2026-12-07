@@ -19,6 +19,7 @@ const procs = [];
 
 const PAGE = (name) => `<!doctype html><html style="background:#f7f7f5"><head><title>T-${name}</title></head><body style="height:3000px;margin:0">
 <h1>Test ${name}</h1>
+<a href="/about">About us</a>
 <input id="name" placeholder="Your name">
 <select id="color"><option value="r">Red</option><option value="g">Green</option></select>
 <label><input type="checkbox" id="agree"> I agree</label>
@@ -58,7 +59,7 @@ function cleanup() {
 }
 
 function mcpClient(extraEnv = { CODEX_CHROME_LABEL: 'Codex · e2e' }) {
-  const p = spawn(process.execPath, [path.join(ROOT, 'host', 'mcp-server.js')], { env: { ...process.env, CODEX_CHROME_SOCKET: SOCK, ...extraEnv }, stdio: ['pipe', 'pipe', 'inherit'] });
+  const p = spawn(process.execPath, [path.join(ROOT, 'host', 'mcp-server.js')], { env: { ...process.env, CODEX_CHROME_SOCKET: SOCK, CODEX_CHROME_SHOTS_DIR: path.join(tmp, 'kept'), ...extraEnv }, stdio: ['pipe', 'pipe', 'inherit'] });
   procs.push(p);
   const waiters = new Map();
   let buf = '';
@@ -151,7 +152,7 @@ async function main() {
 
   r = await call('tabs_list');
   assert.match(r.txt, new RegExp(`tab ${t1} \\[[^\\]]*group "Codex · e2e"`));
-  assert.match(r.txt, /agent window "Codex · e2e"/);
+  assert.match(r.txt, /\(agent window\)/);
   assert.match(r.txt, /about:blank/);
   ok('tabs_list sees every tab and marks the agent window and group', r.ms);
 
@@ -257,6 +258,28 @@ async function main() {
   assert.equal(r.txt, 'pong');
   ok('evaluate awaits a returned promise');
 
+  r = await call('get_text', { tabId: t1 });
+  assert.match(r.txt, /^# Test one$/m);
+  assert.match(r.txt, /\[About us\]\(http:\/\/127\.0\.0\.1:\d+\/about\)/);
+  assert.match(r.txt, /\[select "" = "(Red|Green)"\]|\[select "[^"]*" = "/);
+  r = await call('get_text', { tabId: t1, format: 'text' });
+  assert.doesNotMatch(r.txt, /\]\(http/);
+  ok('get_text: DOM → Markdown (headings, links with URLs, form fields), plain text on request');
+
+  await call('chrome_api', { path: 'storage.local.set', args: '[{"readMode":"images"}]' });
+  r = await call('read_page', { tabId: t1 });
+  assert.equal(r.r.content[0].type, 'image');
+  const kept1 = r.txt.match(/screenshot saved: ([^\]\n]+)\]/)[1];
+  r = await call('click', { tabId: t1, selector: '#btn' });
+  assert.equal(r.r.content[0].type, 'text');
+  const kept2 = r.txt.match(/screenshot saved: ([^\]\n]+)\]/)[1];
+  assert.ok(fs.existsSync(kept1) && fs.existsSync(kept2) && /-read_page\.jpg$/.test(kept1) && /-click\.jpg$/.test(kept2), `${kept1} ${kept2}`);
+  await call('chrome_api', { path: 'storage.local.set', args: '[{"readMode":"text"}]' });
+  r = await call('read_page', { tabId: t1 });
+  assert.equal(r.r.content[0].type, 'text');
+  assert.doesNotMatch(r.txt, /screenshot saved/);
+  ok('Images mode: reads come with a screenshot, actions keep one on disk; Text mode is text only');
+
   r = await call('click', { tabId: t1, selector: '#ask' });
   assert.match(r.txt, /confirm dialog is open/);
   await assert.rejects(call('get_text', { tabId: t1 }), /dialog is open/);
@@ -301,7 +324,9 @@ async function main() {
   const tStart = Date.now();
   const jobs = await Promise.all(agents.flatMap((ag) => [0, 1].map(async (i) => {
     const t0 = Date.now();
-    const tab = tabIdOf((await ag.call('tab_create', { url: base + `?n=${ag.name}${i}`, newWindow: i === 1 })).txt);
+    const created = (await ag.call('tab_create', { url: base + `?n=${ag.name}${i}`, newWindow: i === 1 })).txt;
+    const tab = tabIdOf(created);
+    if (i === 0) assert.equal(winOf(created), winOf(c1.txt), `${ag.name} should share the existing agent window`);
     const snap = await ag.call('read_page', { tabId: tab });
     await ag.call('type', { tabId: tab, ref: refOf(snap.txt, 'textbox "Your name"'), text: `${ag.name}-${i}` });
     await ag.call('click', { tabId: tab, ref: refOf(snap.txt, 'button "Go"') });
@@ -313,11 +338,10 @@ async function main() {
   const wall = Date.now() - tStart;
   const sum = jobs.reduce((n, j) => n + j.ms, 0);
   r = await call('tabs_list');
-  assert.match(r.txt, /agent window "Claude · e2e"/);
   assert.match(r.txt, /group "Claude · e2e"/);
   for (const j of jobs) await j.ag.call('tab_close', { tabIds: [j.tab] });
   assert.ok(wall < sum * 0.7, `not parallel: wall ${wall} ms vs sum ${sum} ms`);
-  ok(`2 agents x 2 tabs at once, each correct: ${wall} ms wall vs ${sum} ms if run one by one`);
+  ok(`2 agents x 2 tabs at once (shared agent window + newWindow), each correct: ${wall} ms wall vs ${sum} ms if run one by one`);
 
   const many = [];
   for (let i = 0; i < 70; i++) many.push(JSON.parse((await call('chrome_api', { path: 'tabs.create', args: '[{"url":"about:blank","active":false}]' })).txt).id);
