@@ -962,7 +962,12 @@ const handlers = {
     const r = await withTimeout(cdp(tabId, 'Runtime.evaluate', {
       expression: String(params.expression || ''), awaitPromise: true, returnByValue: false, objectGroup: 'codex',
       userGesture: true, replMode: true, allowUnsafeEvalBlockedByCSP: true,
-    }), limit, 'evaluate');
+    }), limit, 'evaluate').catch((e) => {
+      if (/context was destroyed|Cannot find context/i.test(e.message)) {
+        throw new Error('the page navigated while the script was running; evaluate cannot span a page load: call navigate first, then evaluate on the new page');
+      }
+      throw e;
+    });
     if (r.dialogOpened) return { text: '(the script opened a dialog)' };
     fail(r);
     let v = r.result;

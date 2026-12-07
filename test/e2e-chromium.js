@@ -265,6 +265,14 @@ async function main() {
   r = await call('get_text', { tabId: t1, format: 'text' });
   assert.doesNotMatch(r.txt, /\]\(http/);
   ok('get_text: DOM → Markdown (headings, links with URLs, form fields), plain text on request');
+  const savedMd = path.join(tmp, 'saved', 'page.md');
+  r = await call('get_text', { tabId: t1, saveTo: savedMd });
+  assert.match(r.txt, /^saved \d+ chars to /);
+  assert.ok(fs.readFileSync(savedMd, 'utf8').includes('# Test one'));
+  r = await call('evaluate', { tabId: t1, expression: '"x".repeat(100000)', saveTo: path.join(tmp, 'saved', 'big.txt') });
+  assert.equal(fs.readFileSync(path.join(tmp, 'saved', 'big.txt'), 'utf8').length, 100000);
+  assert.ok(r.txt.length < 400, 'saveTo result should be a short summary');
+  ok('saveTo writes get_text / evaluate output straight to a file (100k chars, no truncation)');
 
   await call('chrome_api', { path: 'storage.local.set', args: '[{"readMode":"images"}]' });
   r = await call('read_page', { tabId: t1 });

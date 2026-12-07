@@ -36,6 +36,7 @@ const tabId = { type: 'integer', description: 'Tab id from tabs_list or tab_crea
 const ref = { type: 'string', description: 'Element ref from read_page, e.g. "e12"' };
 const selector = { type: 'string', description: 'CSS selector (alternative to ref; searches open shadow roots too)' };
 const timeoutMs = { type: 'integer', description: 'Max wait in ms (capped at 50000)' };
+const saveTo = { type: 'string', description: 'Write the whole result to this local file (any length) and return only a short summary: saves tokens when scraping' };
 const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 
 const TOOLS = [
@@ -69,7 +70,7 @@ const TOOLS = [
       viewportOnly: { type: 'boolean', description: 'Only elements currently on screen' }, maxElements: { type: 'integer', description: 'Default 200' },
     }, ['tabId']) },
   { name: 'get_text', description: 'Read the visible page (or one element) as Markdown: headings, links with URLs, lists, tables, form fields. Paginated.',
-    inputSchema: obj({ tabId, selector, offset: { type: 'integer' }, maxChars: { type: 'integer', description: 'Default 8000' }, format: { type: 'string', enum: ['markdown', 'text'], description: 'markdown (default) or plain text' } }, ['tabId']) },
+    inputSchema: obj({ tabId, selector, offset: { type: 'integer' }, maxChars: { type: 'integer', description: 'Default 8000' }, format: { type: 'string', enum: ['markdown', 'text'], description: 'markdown (default) or plain text' }, saveTo }, ['tabId']) },
   { name: 'click', description: 'Click an element (by ref or selector, scrolled into view first) or a viewport point (x, y in CSS pixels) with real mouse events. Also double-click, right-click, hover, modifier-click.',
     inputSchema: obj({
       tabId, ref, selector, x: { type: 'number' }, y: { type: 'number' },
@@ -101,7 +102,7 @@ const TOOLS = [
   { name: 'wait_for', description: 'Wait until text appears in the page or a selector becomes visible (or, with gone=true, disappears). With neither, just sleeps timeoutMs.',
     inputSchema: obj({ tabId, text: { type: 'string' }, selector, gone: { type: 'boolean' }, timeoutMs }, ['tabId']) },
   { name: 'evaluate', description: 'Run JavaScript in the page (main world, ignores CSP, top-level await allowed) and return the JSON result.',
-    inputSchema: obj({ tabId, expression: { type: 'string' }, awaitPromise: { type: 'boolean' }, timeoutMs }, ['tabId', 'expression']) },
+    inputSchema: obj({ tabId, expression: { type: 'string' }, awaitPromise: { type: 'boolean' }, timeoutMs, saveTo }, ['tabId', 'expression']) },
   { name: 'read_console', description: 'Read console messages and JS exceptions of a tab. The first call starts recording; call again after reproducing.',
     inputSchema: obj({ tabId, pattern: { type: 'string', description: 'Regex filter' }, onlyErrors: { type: 'boolean' }, limit: { type: 'integer' }, clear: { type: 'boolean' } }, ['tabId']) },
   { name: 'read_network', description: 'Read network requests of a tab (method, status, type, URL). The first call starts recording; call again after reproducing.',
@@ -269,6 +270,17 @@ async function callTool(name, args) {
       try { args = { ...args, [j[0]]: raw ? JSON.parse(raw) : j[1] }; } catch (e) { return text(`${j[0]} must be valid JSON: ${e.message}`, true); }
     }
     if (!ANIMATE) args = { ...args, animate: false };
+    if (typeof args.saveTo === 'string' && args.saveTo && (name === 'get_text' || name === 'evaluate')) {
+      // Save straight to disk: the page content never has to pass through the agent's context.
+      const file = path.resolve(args.saveTo);
+      const { saveTo: _, ...rest } = args;
+      const r = await callChrome(name, name === 'get_text' ? { ...rest, offset: rest.offset || 0, maxChars: 20000000 } : rest);
+      const body = r && typeof r.text === 'string' ? r.text : JSON.stringify(r);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, body);
+      const first = body.split('\n').find((l) => l.trim()) || '';
+      return text(`saved ${body.length} chars to ${file}\nstarts with: ${first.slice(0, 160)}`);
+    }
     if (name === 'file_upload' && Array.isArray(args.paths)) {
       args = { ...args, paths: args.paths.map((p) => path.resolve(p)) };
       const missing = args.paths.filter((p) => !fs.existsSync(p));

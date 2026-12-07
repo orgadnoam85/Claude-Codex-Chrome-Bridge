@@ -141,7 +141,7 @@ Measured on a real browser: Codex and Claude, two tabs each, all at once. Each f
 | `tab_close` | Close tabs |
 | `navigate` | Go to a URL, back, forward, or reload, and wait for load |
 | `read_page` | Visible interactive elements with refs (`[e12] button "Sign in"`), on-screen ones first |
-| `get_text` | Visible page as Markdown (headings, links with URLs, lists, tables, form fields), or plain text; paginated |
+| `get_text` | Visible page as Markdown (headings, links with URLs, lists, tables, form fields), or plain text; paginated, or written straight to a file with `saveTo` |
 | `screenshot` | Viewport, full page, or a zoomed `region`; works on background tabs |
 | `click` | Real mouse click by ref, selector or coordinates (double, right, hover, modifiers); reports navigations and new tabs |
 | `type` | Type into an element or the focused field (`clear`, `submit`, per-key mode for picky inputs) |
@@ -152,7 +152,7 @@ Measured on a real browser: Codex and Claude, two tabs each, all at once. Each f
 | `file_upload` | Attach local files to a file input |
 | `wait_for` | Wait for text or a selector to appear or disappear |
 | `handle_dialog` | Accept or dismiss `alert` / `confirm` / `prompt` / `beforeunload` |
-| `evaluate` | Run JavaScript in the page (main world, ignores CSP, top-level `await`) |
+| `evaluate` | Run JavaScript in the page (main world, ignores CSP, top-level `await`); `saveTo` writes the result to a file |
 | `read_console` | Console messages and exceptions |
 | `read_network` | Network requests (method, status, type, URL) |
 | `cdp` | Any Chrome DevTools Protocol command (for example `Page.printToPDF`) |
@@ -200,7 +200,7 @@ Installer variables: `CODEX_CHROME_APPROVAL` (see above) and `CODEX_CHROME_MCP_N
 
 ```bash
 node test/hub-test.js        # hub + MCP protocol with a fake extension (no browser needed)
-node test/e2e-chromium.js    # 33 end-to-end checks in a real Chromium on a hidden Xvfb display
+node test/e2e-chromium.js    # 34 end-to-end checks in a real Chromium on a hidden Xvfb display
 ```
 
 The end-to-end test needs `chromium` and `Xvfb`. It uses a throwaway profile and never touches your browser.
